@@ -33,6 +33,7 @@ from typing import (
     Annotated as Float8e4m3fnuz,  # noqa: F401
     Annotated as Float8e5m2,  # noqa: F401
     Annotated as Float8e5m2fnuz,  # noqa: F401
+    Annotated as Float8e8m0fnu,  # noqa: F401
     Annotated as Float16,  # noqa: F401
     Annotated as Float32,  # noqa: F401
     Annotated as Float64,  # noqa: F401

@@ -72,6 +72,7 @@ def test_dtypes():
         Float8e4m3fnuz,
         Float8e5m2,
         Float8e5m2fnuz,
+        Float8e8m0fnu,
         Float16,
         Float32,
         Float64,
