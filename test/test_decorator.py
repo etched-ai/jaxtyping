@@ -1,19 +1,22 @@
 import abc
+import dataclasses
+import sys
 from typing import no_type_check
 
+import equinox as eqx
 import jax.numpy as jnp
 import jax.random as jr
 import pytest
+import typeguard
 
 from jaxtyping import Array, Float, jaxtyped, print_bindings
 
-from .helpers import ParamError, ReturnError
+from .helpers import assert_no_garbage, ParamError, ReturnError
 
 
 class M(metaclass=abc.ABCMeta):
     @jaxtyped(typechecker=None)
-    def f(self):
-        ...
+    def f(self): ...
 
     @jaxtyped(typechecker=None)
     @classmethod
@@ -37,13 +40,11 @@ class M(metaclass=abc.ABCMeta):
 
     @jaxtyped(typechecker=None)
     @abc.abstractmethod
-    def i1(self):
-        ...
+    def i1(self): ...
 
     @abc.abstractmethod
     @jaxtyped(typechecker=None)
-    def i2(self):
-        ...
+    def i2(self): ...
 
 
 class N:
@@ -206,5 +207,138 @@ def test_no_type_check(typecheck):
     def g(x: Float[Array, "foo bar"]):
         pass
 
+    @jaxtyped(typechecker=typecheck)
+    @no_type_check
+    class Foo(eqx.Module):
+        x: Float[Array, "foo bar"]
+
+    @no_type_check
+    @jaxtyped(typechecker=typecheck)
+    class Bar(eqx.Module):
+        x: Float[Array, "foo bar"]
+
     f("not an array")
     g("not an array")
+    Foo(x="not an array")
+    Bar(x="not an array")
+
+
+def test_no_garbage(typecheck):
+    with assert_no_garbage():
+
+        @jaxtyped(typechecker=typecheck)
+        @dataclasses.dataclass
+        class _Obj:
+            x: int
+
+        _Obj(x=5)
+
+
+def test_no_garbage_identity_typecheck():
+    with assert_no_garbage():
+
+        @jaxtyped(typechecker=lambda x: x)
+        @dataclasses.dataclass
+        class _Obj:
+            x: int
+
+        _Obj(x=5)
+
+
+def test_no_garbage_frame_capture_typecheck():
+    with assert_no_garbage():
+        # Some typechecker implementations (e.g., typeguard 2.13.3) capture the calling
+        # frame's f_locals. This test checks that the calling frames in jaxtyping are
+        # sufficiently isolated to avoid introducing reference cycles when a
+        # typechecker does this.
+        def frame_locals_capture(fn):
+            locals = sys._getframe(1).f_locals
+
+            def wrapper(*args, **kwargs):
+                # Required to ensure wrapper holds a reference to f_locals, which is
+                # the scenario under test.
+                _ = locals
+                return fn(*args, **kwargs)
+
+            return wrapper
+
+        @jaxtyped(typechecker=frame_locals_capture)
+        @dataclasses.dataclass
+        class _Obj:
+            x: int
+
+        _Obj(x=5)
+
+
+def test_equinox_converter(typecheck):
+    def _typed_str(x: int) -> str:
+        return str(x)
+
+    @jaxtyped(typechecker=typecheck)
+    class X(eqx.Module):
+        x: str = eqx.field(converter=_typed_str)
+
+    X(1)
+    with pytest.raises(ParamError):
+        X("1")
+
+
+def test_mlx(jaxtyp, typecheck):
+    import mlx.core as mx
+    import numpy as np
+
+    @jaxtyp(typecheck)
+    def hello(x: Float[mx.array, "8 16"]):
+        pass
+
+    hello(mx.zeros((8, 16), dtype=mx.float32))
+
+    with pytest.raises(ParamError):
+        hello(mx.zeros((8, 14), dtype=mx.float32))
+
+    with pytest.raises(ParamError):
+        hello(np.zeros((8, 16), dtype=np.float32))
+
+    with pytest.raises(ParamError):
+        hello(mx.zeros((8, 16), dtype=mx.int32))
+
+
+# In particular the below scenario occurs during the import hook when we have an
+# explicit `__init__`.
+def test_no_rewrapping_of_dataclass_init(typecheck):
+    @jaxtyped(typechecker=typecheck)
+    @dataclasses.dataclass
+    class Foo:
+        x: int
+
+        @jaxtyped(typechecker=typecheck)
+        def __init__(self, x: int):
+            self.x = x
+
+    wrapped = Foo.__init__.__wrapped__
+    with pytest.raises(AttributeError):
+        wrapped.__wrapped__
+
+
+def test_stringified_multiple_varaidic(typecheck):
+    @jaxtyped(typechecker=typecheck)
+    def foo() -> 'Float[Array, "*foo *bar"]':
+        return jnp.arange(3)
+
+    foo()
+
+
+class _GlobalBar:
+    @jaxtyped(typechecker=typeguard.typechecked)
+    def returns_self(self) -> "_GlobalBar":
+        return self
+
+    @jaxtyped(typechecker=typeguard.typechecked)
+    def returns_tuple(self) -> tuple["_GlobalBar", int]:
+        return self, 1
+
+
+def test_stringified_forward_annotation():
+    bar = _GlobalBar()
+    bar.returns_self()
+    bar.returns_tuple()

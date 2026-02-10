@@ -17,6 +17,7 @@
 # IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 # CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+import copyreg
 import enum
 import functools as ft
 import importlib.util
@@ -36,6 +37,14 @@ from typing import (
     Union,
 )
 
+from ._errors import AnnotationError
+from ._storage import (
+    get_shape_memo,
+    get_treeflatten_memo,
+    get_treepath_memo,
+    set_shape_memo,
+)
+
 
 # Bit of a hack, but jaxtyping provides nicer error messages than typeguard. This means
 # we sometimes want to use it as our runtime type checker everywhere, even in non-array
@@ -45,16 +54,18 @@ from typing import (
 # messages and (c) the import hook that places the checker on the bottom of the
 # decorator stack.) And resist the urge to write our own runtime type-checker, I really
 # don't want to have to keep that up-to-date with changes in the Python typing spec...
-if importlib.util.find_spec("numpy") is not None:
+IS_NUMPY_INSTALLED = importlib.util.find_spec("numpy") is not None
+if IS_NUMPY_INSTALLED:
     import numpy as np
+    import numpy.typing as npt
 
-from ._errors import AnnotationError
-from ._storage import (
-    get_shape_memo,
-    get_treeflatten_memo,
-    get_treepath_memo,
-    set_shape_memo,
-)
+
+if sys.version_info >= (3, 12):
+    from typing import TypeAliasType
+else:
+    # Dummy
+    class TypeAliasType:
+        pass
 
 
 _array_name_format = "dtype_and_shape"
@@ -97,7 +108,7 @@ class _NamedVariadicDim:
 
 @dataclass(frozen=True)
 class _FixedDim:
-    size: str
+    size: int
     broadcastable: bool
 
 
@@ -168,7 +179,11 @@ def _check_dims(
 
 
 def _dtype_is_numpy_struct_array(dtype):
-    return dtype.type.__name__ == "void" and dtype is not np.dtype(np.void)
+    return (
+        IS_NUMPY_INSTALLED
+        and (dtype.type.__name__ == "void")
+        and (dtype is not np.dtype(np.void))
+    )
 
 
 class _MetaAbstractArray(type):
@@ -317,31 +332,18 @@ class _MetaAbstractArray(type):
             assert False
 
 
-@ft.lru_cache(maxsize=None)
-def _make_metaclass(base_metaclass):
-    class MetaAbstractArray(_MetaAbstractArray, base_metaclass):
-        def _get_props(cls):
-            props_tuple = (
-                cls.index_variadic,
-                cls.dims,
-                cls.array_type,
-                cls.dtypes,
-                cls.dim_str,
-            )
-            return props_tuple
+def _return_abstractarray():
+    return AbstractArray
 
-        def __eq__(cls, other):
-            if type(cls) is not type(other):
-                return False
 
-            return cls._get_props() == other._get_props()
+def _pickle_array_annotation(x: type["AbstractArray"]):
+    if x is AbstractArray:
+        return _return_abstractarray, ()
+    else:
+        return x.dtype.__getitem__, ((x.array_type, x.dim_str),)
 
-        def __hash__(cls):
-            # Does not use `_get_props` as these attributes don't necessarily exist
-            # during depickling. See #198.
-            return 0
 
-    return MetaAbstractArray
+copyreg.pickle(_MetaAbstractArray, _pickle_array_annotation)
 
 
 def _check_scalar(dtype, dtypes, dims):
@@ -355,17 +357,24 @@ def _check_scalar(dtype, dtypes, dims):
 
 class AbstractArray(metaclass=_MetaAbstractArray):
     """This is the base class of all shape-and-dtype-specified arrays, e.g. it's a base
-    class for `Float32[Array, "foo"]`.
-
-    This might be useful if you're trying to inspect type annotations yourself, e.g.
-    you can check `issubclass(annotation, jaxtyping.AbstractArray)`.
+    class for `Float32[jax.Array, "foo"]`.
     """
 
+    # This is what it was defined with.
+    dtype: type["AbstractDtype"]
     array_type: Any
+    dim_str: str
+
+    # This is the processed information we need for later typechecking.
     dtypes: list[str]
     dims: tuple[_AbstractDimOrVariadicDim, ...]
     index_variadic: Optional[int]
-    dim_str: str
+
+    def __new__(cls, *args, **kwargs):
+        raise RuntimeError(
+            "jaxtyping annotations cannot be instantiated -- they should be used for "
+            "type hints only."
+        )
 
 
 _not_made = object()
@@ -399,8 +408,7 @@ def _make_array_cached(array_type, dim_str, dtypes, name):
         if "..." in elem:
             if elem != "...":
                 raise ValueError(
-                    "Anonymous multiple axes '...' must be used on its own; "
-                    f"got {elem}"
+                    f"Anonymous multiple axes '...' must be used on its own; got {elem}"
                 )
             broadcastable = False
             variadic = True
@@ -450,7 +458,7 @@ def _make_array_cached(array_type, dim_str, dtypes, name):
                     treepath = True
                     elem = elem[1:]
                 # Allow e.g. `foo=4` as an alternate syntax for just `4`, so that one
-                # can write e.g. `Float[Array, "rows=3 cols=4"]`
+                # can write e.g. `Float[jax.Array, "rows=3 cols=4"]`
                 elif elem.count("=") == 1:
                     _, elem = elem.split("=")
                 else:
@@ -468,8 +476,7 @@ def _make_array_cached(array_type, dim_str, dtypes, name):
         if variadic:
             if index_variadic is not None:
                 raise ValueError(
-                    "Cannot use variadic specifiers (`*name` or `...`) "
-                    "more than once."
+                    "Cannot use variadic specifiers (`*name` or `...`) more than once."
                 )
             index_variadic = index
 
@@ -514,8 +521,7 @@ def _make_array_cached(array_type, dim_str, dtypes, name):
                 )
             if variadic:
                 raise ValueError(
-                    "Cannot have symbolic multiple-axes, e.g. "
-                    "`*foo+bar` is not allowed"
+                    "Cannot have symbolic multiple-axes, e.g. `*foo+bar` is not allowed"
                 )
             if treepath:
                 raise ValueError(
@@ -552,12 +558,12 @@ def _make_array_cached(array_type, dim_str, dtypes, name):
             return array_type
         else:
             return _not_made
-    elif array_type is np.bool_:
+    elif IS_NUMPY_INSTALLED and array_type is np.bool_:
         if _check_scalar("bool", dtypes, dims):
             return array_type
         else:
             return _not_made
-    elif array_type is np.generic or array_type is np.number:
+    elif IS_NUMPY_INSTALLED and (array_type is np.generic or array_type is np.number):
         if _check_scalar("", dtypes, dims):
             return array_type
         else:
@@ -570,8 +576,8 @@ def _make_array_cached(array_type, dim_str, dtypes, name):
             if len(dtypes) == 0:
                 raise ValueError(
                     "A jaxtyping annotation cannot be extended with no overlapping "
-                    "dtypes. For example, `Bool[Float[Array, 'dim1'], 'dim2']` is an "
-                    "error. You probably want to make the outer wrapper be `Shaped`."
+                    "dtypes. For example, `Bool[Float[jax.Array, 'dim1'], 'dim2']` is "
+                    "an error. You probably want to make the outer wrapper be `Shaped`."
                 )
         if array_type.index_variadic is not None:
             if index_variadic is None:
@@ -598,34 +604,53 @@ def _make_array_cached(array_type, dim_str, dtypes, name):
     return (array_type, name, dtypes, dims, index_variadic, dim_str)
 
 
-def _make_array(*args, **kwargs):
-    out = _make_array_cached(*args, **kwargs)
+def _make_array(x, dim_str, dtype):
+    out = _make_array_cached(x, dim_str, dtype.dtypes, dtype.__name__)
 
     if type(out) is tuple:
         array_type, name, dtypes, dims, index_variadic, dim_str = out
-        metaclass = (
-            _make_metaclass(type)
-            if array_type is Any
-            else _make_metaclass(type(array_type))
-        )
 
-        out = metaclass(
+        out = _MetaAbstractArray(
             name,
-            (AbstractArray,) if array_type is Any else (array_type, AbstractArray),
+            (AbstractArray,),
             dict(
+                dtype=dtype,
                 array_type=array_type,
+                dim_str=dim_str,
                 dtypes=dtypes,
                 dims=dims,
                 index_variadic=index_variadic,
-                dim_str=dim_str,
             ),
         )
-        if getattr(typing, "GENERATING_DOCUMENTATION", False):
-            out.__module__ = "builtins"
-        else:
+        if getattr(typing, "GENERATING_DOCUMENTATION", "") in {"", "jaxtyping"}:
             out.__module__ = "jaxtyping"
+        else:
+            out.__module__ = "builtins"
 
     return out
+
+
+def _normalize_array_type(array_type):
+    if IS_NUMPY_INSTALLED and array_type is npt.ArrayLike:
+        # Work around https://github.com/numpy/numpy/commit/1041f940f91660c91770679c60f6e63539581c72
+        # which removes `bool`/`int`/`float` from the union.
+        return Union[(*get_args(array_type), bool, int, float, complex)]
+    elif isinstance(array_type, TypeVar):
+        bound = array_type.__bound__
+        if bound is None:
+            constraints = array_type.__constraints__
+            if constraints == ():
+                return Any
+            else:
+                return _normalize_array_type(Union[constraints])
+        else:
+            return _normalize_array_type(bound)
+    elif isinstance(array_type, TypeAliasType):
+        return _normalize_array_type(array_type.__value__)
+    elif get_origin(array_type) in _union_types:
+        return Union[tuple(_normalize_array_type(x) for x in get_args(array_type))]
+    else:
+        return array_type
 
 
 class _MetaAbstractDtype(type):
@@ -640,27 +665,15 @@ class _MetaAbstractDtype(type):
         if not isinstance(item, tuple) or len(item) != 2:
             raise ValueError(
                 "As of jaxtyping v0.2.0, type annotations must now include both an "
-                "array type and a shape. For example `Float[Array, 'foo bar']`.\n"
-                "Ellipsis can be used to accept any shape: `Float[Array, '...']`."
+                "array type and a shape. For example `Float[jax.Array, 'foo bar']`.\n"
+                "Ellipsis can be used to accept any shape: `Float[jax.Array, '...']`."
             )
         array_type, dim_str = item
+        array_type = _normalize_array_type(array_type)
         dim_str = dim_str.strip()
-        if isinstance(array_type, TypeVar):
-            bound = array_type.__bound__
-            if bound is None:
-                constraints = array_type.__constraints__
-                if constraints == ():
-                    array_type = Any
-                else:
-                    array_type = Union[constraints]
-            else:
-                array_type = bound
         del item
         if get_origin(array_type) in _union_types:
-            out = [
-                _make_array(x, dim_str, cls.dtypes, cls.__name__)
-                for x in get_args(array_type)
-            ]
+            out = [_make_array(x, dim_str, cls) for x in get_args(array_type)]
             out = tuple(x for x in out if x is not _not_made)
             if len(out) == 0:
                 raise ValueError("Invalid jaxtyping type annotation.")
@@ -669,7 +682,7 @@ class _MetaAbstractDtype(type):
             else:
                 out = Union[out]
         else:
-            out = _make_array(array_type, dim_str, cls.dtypes, cls.__name__)
+            out = _make_array(array_type, dim_str, cls)
             if out is _not_made:
                 raise ValueError("Invalid jaxtyping type annotation.")
         return out
@@ -693,11 +706,11 @@ class AbstractDtype(metaclass=_MetaAbstractDtype):
         class UInt8or16(AbstractDtype):
             dtypes = ["uint8", "uint16"]
 
-        UInt8or16[Array, "shape"]
+        UInt8or16[jax.Array, "shape"]
         ```
         which is essentially equivalent to
         ```python
-        Union[UInt8[Array, "shape"], UInt16[Array, "shape"]]
+        UInt8[jax.Array, "shape"] | UInt16[jax.Array, "shape"]
         ```
     """
 
@@ -706,7 +719,7 @@ class AbstractDtype(metaclass=_MetaAbstractDtype):
     def __init__(self, *args, **kwargs):
         raise RuntimeError(
             "AbstractDtype cannot be instantiated. Perhaps you wrote e.g. "
-            '`Float32("shape")` when you mean `Float32[jnp.ndarray, "shape"]`?'
+            '`Float32("shape")` when you mean `Float32[jax.Array, "shape"]`?'
         )
 
     def __init_subclass__(cls, **kwargs):
@@ -723,16 +736,19 @@ class AbstractDtype(metaclass=_MetaAbstractDtype):
 _prng_key = "prng_key"
 _bool = "bool"
 _bool_ = "bool_"
+_uint2 = "uint2"
 _uint4 = "uint4"
 _uint8 = "uint8"
 _uint16 = "uint16"
 _uint32 = "uint32"
 _uint64 = "uint64"
+_int2 = "int2"
 _int4 = "int4"
 _int8 = "int8"
 _int16 = "int16"
 _int32 = "int32"
 _int64 = "int64"
+# fp4 types exposed in Jax, see https://github.com/jax-ml/jax/blob/main/jax/_src/dtypes.py#L111-L114
 _float4_e2m1fn = "float4_e2m1fn"
 # fp8 types exposed in Jax, see https://github.com/jax-ml/jax/blob/main/jax/_src/dtypes.py#L92-L97
 _float8_e4m3b11fnuz = "float8_e4m3b11fnuz"
@@ -755,18 +771,20 @@ def _make_dtype(_dtypes, name):
 
     _Cls.__name__ = name
     _Cls.__qualname__ = name
-    if getattr(typing, "GENERATING_DOCUMENTATION", False):
-        _Cls.__module__ = "builtins"
-    else:
+    if getattr(typing, "GENERATING_DOCUMENTATION", "") in {"", "jaxtyping"}:
         _Cls.__module__ = "jaxtyping"
+    else:
+        _Cls.__module__ = "builtins"
     return _Cls
 
 
+UInt2 = _make_dtype(_uint2, "UInt2")
 UInt4 = _make_dtype(_uint4, "UInt4")
 UInt8 = _make_dtype(_uint8, "UInt8")
 UInt16 = _make_dtype(_uint16, "UInt16")
 UInt32 = _make_dtype(_uint32, "UInt32")
 UInt64 = _make_dtype(_uint64, "UInt64")
+Int2 = _make_dtype(_int2, "Int2")
 Int4 = _make_dtype(_int4, "Int4")
 Int8 = _make_dtype(_int8, "Int8")
 Int16 = _make_dtype(_int16, "Int16")
@@ -787,8 +805,8 @@ Complex64 = _make_dtype(_complex64, "Complex64")
 Complex128 = _make_dtype(_complex128, "Complex128")
 
 bools = [_bool, _bool_]
-uints = [_uint4, _uint8, _uint16, _uint32, _uint64]
-ints = [_int4, _int8, _int16, _int32, _int64]
+uints = [_uint2, _uint4, _uint8, _uint16, _uint32, _uint64]
+ints = [_int2, _int4, _int8, _int16, _int32, _int64]
 float4 = [_float4_e2m1fn]
 float8 = [
     _float8_e4m3b11fnuz,
@@ -846,6 +864,10 @@ def make_numpy_struct_dtype(dtype: "np.dtype", name: str):
     A type annotation with classname `name` that matches exactly `dtype` when used like
     any other [`jaxtyping.AbstractDtype`][].
     """
-    if not (isinstance(dtype, np.dtype) and _dtype_is_numpy_struct_array(dtype)):
+    if not (
+        IS_NUMPY_INSTALLED
+        and isinstance(dtype, np.dtype)
+        and _dtype_is_numpy_struct_array(dtype)
+    ):
         raise ValueError(f"Expecting a numpy structured array dtype, not {dtype}")
     return _make_dtype(str(dtype), name)

@@ -1,9 +1,0 @@
-beartype
-cloudpickle
-equinox
-IPython
-jax
-pytest
-pytest-asyncio
-tensorflow
-typeguard<3

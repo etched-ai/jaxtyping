@@ -21,8 +21,7 @@ import functools as ft
 import importlib.metadata
 import importlib.util
 import typing
-import warnings
-from typing import Union
+from typing import TypeAlias, Union
 
 from ._array_types import (
     AbstractArray as AbstractArray,
@@ -43,8 +42,6 @@ from ._storage import print_bindings as print_bindings
 
 
 if typing.TYPE_CHECKING:
-    import typing_extensions
-
     from jax import Array as Array
     from jax.tree_util import PyTreeDef as PyTreeDef
     from jax.typing import ArrayLike as ArrayLike, DTypeLike as DTypeLike
@@ -70,6 +67,7 @@ if typing.TYPE_CHECKING:
         Float64 as Float64,
         Inexact as Inexact,
         Int as Int,
+        Int2 as Int2,
         Int4 as Int4,
         Int8 as Int8,
         Int16 as Int16,
@@ -84,6 +82,7 @@ if typing.TYPE_CHECKING:
         ScalarLike as ScalarLike,
         Shaped as Shaped,
         UInt as UInt,
+        UInt2 as UInt2,
         UInt4 as UInt4,
         UInt8 as UInt8,
         UInt16 as UInt16,
@@ -92,7 +91,7 @@ if typing.TYPE_CHECKING:
     )
 
     # Set up to deliberately confuse a static type checker.
-    PyTree: typing_extensions.TypeAlias = getattr(typing, "foo" + "bar")
+    PyTree: TypeAlias = getattr(typing, "foo" + "bar")
     # What's going on with this madness?
     #
     # At static-type-checking-time, we want `PyTree` to be a type for which both
@@ -129,6 +128,7 @@ else:
         Float64 as Float64,
         Inexact as Inexact,
         Int as Int,
+        Int2 as Int2,
         Int4 as Int4,
         Int8 as Int8,
         Int16 as Int16,
@@ -140,6 +140,7 @@ else:
         Real as Real,
         Shaped as Shaped,
         UInt as UInt,
+        UInt2 as UInt2,
         UInt4 as UInt4,
         UInt8 as UInt8,
         UInt16 as UInt16,
@@ -147,118 +148,129 @@ else:
         UInt64 as UInt64,
     )
 
-    # But crucially, does not actually import jax at all. We do that dynamically in
-    # __getattr__ if required. See #178.
-    if importlib.util.find_spec("jax") is not None:
+    if hasattr(typing, "GENERATING_DOCUMENTATION"):
 
-        @ft.cache
-        def __getattr__(item):
-            if item == "Array":
-                if getattr(typing, "GENERATING_DOCUMENTATION", False):
+        class Array:
+            pass
 
-                    class Array:
-                        pass
+        Array.__module__ = "builtins"
+        Array.__qualname__ = "Array"
 
-                    Array.__module__ = "builtins"
-                    Array.__qualname__ = "Array"
-                    return Array
-                else:
-                    import jax
+        class ArrayLike:
+            pass
 
-                    return jax.Array
-            elif item == "ArrayLike":
-                if getattr(typing, "GENERATING_DOCUMENTATION", False):
+        ArrayLike.__module__ = "builtins"
+        ArrayLike.__qualname__ = "ArrayLike"
 
-                    class ArrayLike:
-                        pass
+        class PRNGKeyArray:
+            pass
 
-                    ArrayLike.__module__ = "builtins"
-                    ArrayLike.__qualname__ = "ArrayLike"
-                    return ArrayLike
-                else:
-                    import jax.typing
+        PRNGKeyArray.__module__ = "builtins"
+        PRNGKeyArray.__qualname__ = "PRNGKeyArray"
 
-                    return jax.typing.ArrayLike
-            elif item == "PRNGKeyArray":
-                if getattr(typing, "GENERATING_DOCUMENTATION", False):
+        if importlib.util.find_spec("jax") is not None:
+            from ._pytree_type import PyTree as PyTree
 
-                    class PRNGKeyArray:
-                        pass
+        class PyTreeDef:
+            """Alias for `jax.tree_util.PyTreeDef`, which is the type of the
+            return from `jax.tree_util.tree_structure(...)`.
+            """
 
-                    PRNGKeyArray.__module__ = "builtins"
-                    PRNGKeyArray.__qualname__ = "PRNGKeyArray"
-                    return PRNGKeyArray
-                else:
-                    # New-style `jax.random.key` have scalar shape and dtype `key<foo>`.
-                    # Old-style `jax.random.PRNGKey` have shape `(2,)` and dtype
-                    # `uint32`.
-                    import jax
+        if typing.GENERATING_DOCUMENTATION != "jaxtyping":
+            # Equinox etc. docs get just `PyTreeDef`.
+            # jaxtyping docs get `jaxtyping.PyTreeDef`.
+            PyTreeDef.__qualname__ = "PyTreeDef"
+            PyTreeDef.__module__ = "builtins"
 
-                    return Union[Key[jax.Array, ""], UInt32[jax.Array, "2"]]
-            elif item == "DTypeLike":
-                import jax.typing
+    @ft.cache
+    def __getattr__(item):
+        if item == "Array":
+            import jax
 
-                return jax.typing.DTypeLike
-            elif item == "Scalar":
-                import jax
+            return jax.Array
+        elif item == "ArrayLike":
+            import jax.typing
 
-                return Shaped[jax.Array, ""]
-            elif item == "ScalarLike":
-                import jax.typing
-
-                return Shaped[jax.typing.ArrayLike, ""]
-            elif item == "PyTree":
-                from ._pytree_type import PyTree
-
-                return PyTree
-            elif item == "PyTreeDef":
-                if hasattr(typing, "GENERATING_DOCUMENTATION"):
-                    # Most parts of the Equinox ecosystem have
-                    # `typing.GENERATING_DOCUMENTATION = True` when generating
-                    # documentation, to add whatever shims are necessary to get pretty
-                    # docs. E.g. to have type annotations appear as just `PyTree`, not
-                    # `jaxtyping.PyTree`.
-                    #
-                    # As jaxtyping actually wants things to appear as e.g.
-                    # `jaxtyping.PyTree`, rather than just `PyTree`, then it sets
-                    # `typing.GENERATING_DOCUMENTATION = False`, to disable these shims.
-                    #
-                    # Here we do only a `hasattr` check, as we want to get this version
-                    # of `PyTreeDef` in both the jaxtyping and the Equinox(/etc.) docs.
-
-                    class PyTreeDef:
-                        """Alias for `jax.tree_util.PyTreeDef`, which is the type of the
-                        return from `jax.tree_util.tree_structure(...)`.
-                        """
-
-                    if typing.GENERATING_DOCUMENTATION:
-                        # Equinox etc. docs get just `PyTreeDef`.
-                        # jaxtyping docs get `jaxtyping.PyTreeDef`.
-                        PyTreeDef.__qualname__ = "PyTreeDef"
-                        PyTreeDef.__module__ = "builtins"
-                    return PyTreeDef
-                else:
-                    import jax.tree_util
-
-                    return jax.tree_util.PyTreeDef
+            if jax.__version__ == "0.7.2":
+                # Fix for https://github.com/jax-ml/jax/issues/31989
+                return jax.typing.ArrayLike | jax._src.literals.LiteralArray
             else:
-                raise AttributeError(f"module jaxtyping has no attribute {item!r}")
+                return jax.typing.ArrayLike
+        elif item == "PRNGKeyArray":
+            # New-style `jax.random.key` have scalar shape and dtype `key<foo>`.
+            # Old-style `jax.random.PRNGKey` have shape `(2,)` and dtype
+            # `uint32`.
+            import jax
+
+            return Union[Key[jax.Array, ""], UInt32[jax.Array, "2"]]
+        elif item == "DTypeLike":
+            import jax.typing
+
+            return jax.typing.DTypeLike
+        elif item == "Scalar":
+            import jax
+
+            return Shaped[jax.Array, ""]
+        elif item == "ScalarLike":
+            from . import ArrayLike
+
+            return Shaped[ArrayLike, ""]
+        elif item == "PyTree":
+            from ._pytree_type import PyTree
+
+            return PyTree
+        elif item == "PyTreeDef":
+            import jax.tree_util
+
+            return jax.tree_util.PyTreeDef
+        else:
+            raise AttributeError(f"module jaxtyping has no attribute {item!r}")
 
 
-check_equinox_version = True  # easy-to-replace line with copybara
-if check_equinox_version:
-    try:
-        eqx_version = importlib.metadata.version("equinox")
-    except importlib.metadata.PackageNotFoundError:
-        pass
-    else:
-        major, minor, patch = eqx_version.split(".")
-        equinox_version = (int(major), int(minor), int(patch))
-        if equinox_version < (0, 11, 0):
-            warnings.warn(
-                "jaxtyping version >=0.2.23 should be used with Equinox version "
-                ">=0.11.1"
-            )
+# Monkey-patch typeguard==2.13.3 to fix
+# https://github.com/patrick-kidger/jaxtyping/issues/349
+if importlib.util.find_spec("typeguard") is not None:
+    if importlib.metadata.version("typeguard") == "2.13.3":
+        import inspect
+        import types
+
+        import typeguard
+
+        check_type_orig = typeguard.check_type
+        check_union_orig = typeguard.check_union
+        check_type_sig = inspect.signature(check_type_orig)
+        assert list(check_type_sig.parameters.keys()) == [
+            "argname",
+            "value",
+            "expected_type",
+            "memo",
+            "globals",
+            "locals",
+        ]
+        check_union_sig = inspect.signature(check_union_orig)
+        assert list(check_union_sig.parameters.keys()) == [
+            "argname",
+            "value",
+            "expected_type",
+            "memo",
+        ]
+
+        @ft.wraps(typeguard.check_type)
+        def check_type(*args, **kwargs):
+            bound = check_type_sig.bind(*args, **kwargs)
+            bound.apply_defaults()
+            arguments = bound.arguments
+            if type(arguments["expected_type"]) is types.UnionType:
+                check_union_orig(
+                    arguments["argname"],
+                    arguments["value"],
+                    arguments["expected_type"],
+                    arguments["memo"],
+                )
+            else:
+                check_type_orig(*args, **kwargs)
+
+        typeguard.check_type = check_type
 
 
 __version__ = importlib.metadata.version("jaxtyping")

@@ -27,16 +27,17 @@ theme:
     custom_dir: "docs/_overrides"  # Overriding part of the HTML
 
     # These additions are my own custom ones, having overridden a partial.
-    twitter_name: "@PatrickKidger"
+    twitter_bluesky_name: "@PatrickKidger"
     twitter_url: "https://twitter.com/PatrickKidger"
+    bluesky_url: "https://PatrickKidger.bsky.social"
 
 site_name: jaxtyping
 site_description: The documentation for the jaxtyping software library.
 site_author: Patrick Kidger
 site_url: https://docs.kidger.site/jaxtyping
 
-repo_url: https://github.com/google/jaxtyping
-repo_name: google/jaxtyping
+repo_url: https://github.com/patrick-kidger/jaxtyping
+repo_name: patrick-kidger/jaxtyping
 edit_uri: ""  # No edit button, as some of our pages are in /docs and some in /examples via symlink, so it's impossible for them all to be accurate
 
 strict: true  # Don't allow warnings during the build process
@@ -62,38 +63,42 @@ markdown_extensions:
         toc_depth: 4
 
 plugins:
-    - search  # default search plugin; needs manually re-enabling when using any other plugins
+    - search:
+        separator: '[\s\-,:!=\[\]()"/]+|(?!\b)(?=[A-Z][a-z])|\.(?!\d)|&[lg]t;'
     - autorefs  # Cross-links to headings
     - include_exclude_files:
         include:
             - ".htaccess"
         exclude:
             - "_overrides"
-    - mknotebooks  # Jupyter notebooks
+    - ipynb
+    - hippogriffe:
+        # Our docs are generated pretty much independently of the runtime code, these links aren't useful.
+        show_source_links: none
+        extra_public_objects:
+            - numpy.dtype
     - mkdocstrings:
         handlers:
             python:
-                setup_commands:
-                    - import pytkdocs_tweaks, typing
-                    - pytkdocs_tweaks.main()
-                    - typing.GENERATING_DOCUMENTATION = False
-
-                selection:
-                    inherited_members: true  # Allow looking up inherited methods
-                rendering:
-                    show_root_heading: true  # actually display anything at all...
-                    show_root_full_path: true  # display "diffrax.asdf" not just "asdf"
-                    show_if_no_docstring: true
-                    show_signature_annotations: true
-                    show_source: false  # don't include source code
-                    members_order: source  # order methods according to their order of definition in the source code, not alphabetical order
+                options:
+                    force_inspection: true
                     heading_level: 4
+                    inherited_members: true
+                    members_order: source
+                    show_bases: false
+                    show_if_no_docstring: true
+                    show_overloads: false
+                    show_root_heading: true
+                    show_signature_annotations: true
+                    show_source: false
+                    show_symbol_type_heading: true
+                    show_symbol_type_toc: true
 
 nav:
     - 'index.md'
     - API:
         - 'api/array.md'
-        - 'api/pytree.md'
         - 'api/runtime-type-checking.md'
         - 'api/advanced-features.md'
+        - 'api/pytree.md'
     - 'faq.md'

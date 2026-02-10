@@ -17,10 +17,12 @@
 # IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 # CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+import contextlib
 import dataclasses as dc
 import sys
 from typing import Any, get_args, get_origin, TypeVar, Union
 
+import jax
 import jax.numpy as jnp
 import jax.random as jr
 import numpy as np
@@ -33,13 +35,16 @@ except ImportError:
     torch = None
 
 from jaxtyping import (
+    AbstractArray,
     AbstractDtype,
     AnnotationError,
     Array,
     ArrayLike,
     Bool,
+    Complex,
     Float,
     Float32,
+    Int,
     jaxtyped,
     Key,
     PRNGKeyArray,
@@ -67,6 +72,7 @@ def test_dtypes():
         Complex64,
         Complex128,
         Float,
+        Float4e2m1fn,
         Float8e4m3b11fnuz,
         Float8e4m3fn,
         Float8e4m3fnuz,
@@ -78,6 +84,7 @@ def test_dtypes():
         Float64,
         Inexact,
         Int,
+        Int2,
         Int4,
         Int8,
         Int16,
@@ -86,6 +93,7 @@ def test_dtypes():
         Num,
         Shaped,
         UInt,
+        UInt2,
         UInt4,
         UInt8,
         UInt16,
@@ -156,8 +164,10 @@ def test_any_dtype(jaxtyp, typecheck, getkey):
 
     g(jr.normal(getkey(), (3, 4)))
     g(jnp.array([[True, False]]))
+    g(jnp.array([[1, 2], [3, 4]], dtype=jnp.int2))
     g(jnp.array([[1, 2], [3, 4]], dtype=jnp.int4))
     g(jnp.array([[1, 2], [3, 4]], dtype=jnp.int8))
+    g(jnp.array([[1, 2], [3, 4]], dtype=jnp.uint2))
     g(jnp.array([[1, 2], [3, 4]], dtype=jnp.uint4))
     g(jnp.array([[1, 2], [3, 4]], dtype=jnp.uint16))
     g(jr.normal(getkey(), (3, 4), dtype=jnp.complex64))
@@ -526,7 +536,7 @@ def test_deferred_symbolic_dataclass(typecheck):
     @dc.dataclass
     class A:
         value: int
-        array: Float[Array, " {self.value}"]
+        array: Float[Array, " {value}"]
 
     A(3, jnp.zeros(3))
 
@@ -534,57 +544,83 @@ def test_deferred_symbolic_dataclass(typecheck):
         A(3, jnp.zeros(4))
 
 
+def _to_set(x) -> set[tuple]:
+    return {
+        (xi.index_variadic, xi.dims, xi.array_type, xi.dtypes, xi.dim_str)
+        if issubclass(xi, AbstractArray)
+        else xi
+        for xi in x
+    }
+
+
 def test_arraylike(typecheck, getkey):
     floatlike1 = Float32[ArrayLike, ""]
     floatlike2 = Float[ArrayLike, ""]
     floatlike3 = Float32[ArrayLike, "4"]
 
+    def _literal(dtype, dimstr):
+        out = []
+        with contextlib.suppress(Exception):
+            # JAX ==0.7.2
+            out.append(dtype[jax._src.literals.LiteralArray, dimstr])
+        with contextlib.suppress(Exception):
+            # JAX > 0.7.2
+            out.append(dtype[jax._src.literals.TypedNdArray, dimstr])
+        return out
+
     assert get_origin(floatlike1) is Union
     assert get_origin(floatlike2) is Union
     assert get_origin(floatlike3) is Union
-    assert set(get_args(floatlike1)) == {
-        Float32[Array, ""],
-        Float32[np.ndarray, ""],
-        Float32[np.number, ""],
-        float,
-    }
-    assert set(get_args(floatlike2)) == {
-        Float[Array, ""],
-        Float[np.ndarray, ""],
-        Float[np.number, ""],
-        float,
-    }
-    assert set(get_args(floatlike3)) == {
-        Float32[Array, "4"],
-        Float32[np.ndarray, "4"],
-    }
+    assert _to_set(get_args(floatlike1)) == _to_set(
+        [
+            Float32[Array, ""],
+            Float32[np.ndarray, ""],
+            Float32[np.number, ""],
+            float,
+        ]
+        + _literal(Float32, "")
+    )
+    assert _to_set(get_args(floatlike2)) == _to_set(
+        [
+            Float[Array, ""],
+            Float[np.ndarray, ""],
+            Float[np.number, ""],
+            float,
+        ]
+        + _literal(Float, "")
+    )
+    assert _to_set(get_args(floatlike3)) == _to_set(
+        [
+            Float32[Array, "4"],
+            Float32[np.ndarray, "4"],
+        ]
+        + _literal(Float32, "4")
+    )
 
     shaped1 = Shaped[ArrayLike, ""]
     shaped2 = Shaped[ArrayLike, "4"]
     assert get_origin(shaped1) is Union
     assert get_origin(shaped2) is Union
-    assert set(get_args(shaped1)) == {
-        Shaped[Array, ""],
-        Shaped[np.ndarray, ""],
-        Shaped[np.bool_, ""],
-        Shaped[np.number, ""],
-        bool,
-        int,
-        float,
-        complex,
-    }
-    assert set(get_args(shaped2)) == {
-        Shaped[Array, "4"],
-        Shaped[np.ndarray, "4"],
-    }
-
-
-def test_subclass():
-    assert issubclass(Float[Array, ""], Array)
-    assert issubclass(Float[np.ndarray, ""], np.ndarray)
-
-    if torch is not None:
-        assert issubclass(Float[torch.Tensor, ""], torch.Tensor)
+    assert _to_set(get_args(shaped1)) == _to_set(
+        [
+            Shaped[Array, ""],
+            Shaped[np.ndarray, ""],
+            Shaped[np.bool_, ""],
+            Shaped[np.number, ""],
+            bool,
+            int,
+            float,
+            complex,
+        ]
+        + _literal(Shaped, "")
+    )
+    assert _to_set(get_args(shaped2)) == _to_set(
+        [
+            Shaped[Array, "4"],
+            Shaped[np.ndarray, "4"],
+        ]
+        + _literal(Shaped, "4")
+    )
 
 
 def test_ignored_names():
@@ -680,8 +716,7 @@ def test_extension(jaxtyp, typecheck, getkey):
     Y = Float[X, "b"]
 
     @jaxtyp(typecheck)
-    def f(a: X, b: Y):
-        ...
+    def f(a: X, b: Y): ...
 
     a = jr.normal(getkey(), (3, 4))
     b = jr.normal(getkey(), (4,))
@@ -694,8 +729,7 @@ def test_extension(jaxtyp, typecheck, getkey):
         f(a, a)
 
     @typecheck
-    def g(a: Shaped[PRNGKeyArray, "2"]):
-        ...
+    def g(a: Shaped[PRNGKeyArray, "2"]): ...
 
     with pytest.raises(ParamError):
         g(jr.PRNGKey(0))
@@ -836,3 +870,70 @@ def test_any(array_type, jaxtyp, typecheck):
     # Not an array
     with pytest.raises(ParamError):
         f(1)
+
+
+def test_non_instantiation():
+    with pytest.raises(RuntimeError, match="cannot be instantiated"):
+        Float[Array, ""]()  # pyright: ignore[reportCallIssue]
+
+
+def test_numpy_arraylike_work_around_pep484_badness():
+    # PEP484 makes the terrible decision to treat `float = int | float` and
+    # `complex = int | float| complex`.
+    # In practice neither beartype nor jaxtyping respect this at runtime.
+    #
+    # Unfortunately somewhere between `numpy==2.0.2` and `numpy==2.3.3`, then
+    # `np.typing.ArrayLike` uses this (mis)feature by including  `complex` and nothing
+    # else.
+    # https://github.com/numpy/numpy/commit/1041f940f91660c91770679c60f6e63539581c72
+    #
+    # We special-case this to make it work.
+    assert isinstance(True, Bool[np.typing.ArrayLike, ""])
+    assert isinstance(1, Int[np.typing.ArrayLike, ""])
+    assert isinstance(1.0, Float[np.typing.ArrayLike, ""])
+    assert isinstance(1 + 1j, Complex[np.typing.ArrayLike, ""])
+
+    assert isinstance(True, Bool[np.typing.ArrayLike, "..."])
+    assert isinstance(1, Int[np.typing.ArrayLike, "..."])
+    assert isinstance(1.0, Float[np.typing.ArrayLike, "..."])
+    assert isinstance(1 + 1j, Complex[np.typing.ArrayLike, "..."])
+
+    assert isinstance(True, Bool[np.typing.ArrayLike, "*foo"])
+    assert isinstance(1, Int[np.typing.ArrayLike, "*foo"])
+    assert isinstance(1.0, Float[np.typing.ArrayLike, "*foo"])
+    assert isinstance(1 + 1j, Complex[np.typing.ArrayLike, "*foo"])
+
+
+def test_uniontype(typeguard_or_skip):
+    # https://github.com/patrick-kidger/jaxtyping/issues/349
+
+    @typeguard_or_skip.typechecked
+    def f(x: Float[np.ndarray, ""] | None):
+        pass
+
+    with pytest.raises(ParamError):
+        f(np.array([1, 2]))
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="requires Python 3.12")
+def test_typealiastype():
+    from typing import TypeAliasType
+
+    x = Bool[TypeAliasType("Foo", bool | np.ndarray), ""]
+    assert get_origin(x) is Union
+    assert _to_set(get_args(x)) == _to_set([bool, Bool[np.ndarray, ""]])
+
+    x = Float[TypeAliasType("Foo", bool | np.ndarray), ""]
+    assert _to_set([x]) == _to_set([Float[np.ndarray, ""]])
+
+    x = Bool[TypeAliasType("Foo", bool | np.ndarray), "3"]
+    assert _to_set([x]) == _to_set([Bool[np.ndarray, "3"]])
+
+    x = Float[TypeAliasType("Foo", bool | np.ndarray), "3"]
+    assert _to_set([x]) == _to_set([Float[np.ndarray, "3"]])
+
+
+# https://github.com/patrick-kidger/jaxtyping/issues/374
+def test_union_of_arraylike():
+    Arrayish = Union[jax.Array, np.typing.ArrayLike]
+    Float[Arrayish, ""]

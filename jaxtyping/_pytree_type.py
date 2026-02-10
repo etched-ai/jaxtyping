@@ -22,7 +22,7 @@ import typing
 from typing import Any, Generic, TypeVar
 
 import jax.tree_util as jtu
-import typeguard
+import wadler_lindig as wl
 
 from ._errors import AnnotationError
 from ._storage import (
@@ -36,15 +36,25 @@ from ._storage import (
 
 
 _T = TypeVar("_T")
+_S = TypeVar("_S")
 
 
-class _FakePyTree(Generic[_T]):
+class _FakePyTree1(Generic[_T]):
     pass
 
 
-_FakePyTree.__name__ = "PyTree"
-_FakePyTree.__qualname__ = "PyTree"
-_FakePyTree.__module__ = "builtins"
+_FakePyTree1.__name__ = "PyTree"
+_FakePyTree1.__qualname__ = "PyTree"
+_FakePyTree1.__module__ = "builtins"
+
+
+class _FakePyTree2(Generic[_T, _S]):
+    pass
+
+
+_FakePyTree2.__name__ = "PyTree"
+_FakePyTree2.__qualname__ = "PyTree"
+_FakePyTree2.__module__ = "builtins"
 
 
 class _MetaPyTree(type):
@@ -95,14 +105,16 @@ class _MetaPyTree(type):
             #
             # Deliberately not using @jaxtyped so that we share the same `memo` as
             # whatever dynamic context we're currently in.
-            @typeguard.typechecked
+            from ._typeguard import typechecked
+
+            @typechecked
             def accepts_leaftype(x: cls.leaftype):
                 pass
 
             def is_leaftype(x):
                 try:
                     accepts_leaftype(x)
-                except _TypeCheckError:
+                except TypeError:
                     return False
                 else:
                     return True
@@ -225,7 +237,15 @@ class _MetaPyTree(type):
                             "regular Python, i.e. a valid variable name.)\n"
                             f"Got piece '{piece}' in overall structure '{X.structure}'."
                         )
-                name = str(_FakePyTree[item[0]])[:-1] + ', "' + item[1].strip() + '"]'
+
+                class Y:
+                    pass
+
+                Y.__module__ = "builtins"
+                Y.__name__ = repr(X.structure)
+                Y.__qualname__ = repr(X.structure)
+                name = wl.pformat(_FakePyTree2[X.leaftype, Y], width=9999)
+                del Y
             else:
                 raise ValueError(
                     "The subscript `foo` in `jaxtyping.PyTree[foo]` must either be a "
@@ -234,7 +254,7 @@ class _MetaPyTree(type):
                     f"{len(item)}."
                 )
         else:
-            name = str(_FakePyTree[item])
+            name = wl.pformat(_FakePyTree1[item], width=9999)
 
             class X(PyTree):
                 leaftype = item
@@ -242,30 +262,38 @@ class _MetaPyTree(type):
 
         X.__name__ = name
         X.__qualname__ = name
-        if getattr(typing, "GENERATING_DOCUMENTATION", False):
-            X.__module__ = "builtins"
-        else:
+        if getattr(typing, "GENERATING_DOCUMENTATION", "") in {"", "jaxtyping"}:
             X.__module__ = "jaxtyping"
+        else:
+            X.__module__ = "builtins"
         return X
 
-
-try:
-    # new typeguard
-    _TypeCheckError = (TypeError, typeguard.TypeCheckError)
-except AttributeError:
-    # old typeguard
-    _TypeCheckError = TypeError
+    def __pdoc__(self, **kwargs):
+        if self is PyTree:
+            return wl.TextDoc("PyTree")
+        else:
+            indent = kwargs["indent"]
+            docs = [wl.pdoc(self.leaftype, **kwargs)]
+            if self.structure is not None:
+                docs.append(wl.pdoc(self.structure, **kwargs))
+            return wl.bracketed(
+                begin=wl.TextDoc("PyTree["),
+                docs=docs,
+                sep=wl.comma,
+                end=wl.TextDoc("]"),
+                indent=indent,
+            )
 
 
 # Can't do `class PyTree(Generic[_T]): ...` because we need to override the
 # instancecheck for PyTree[foo], but subclassing
 # `type(Generic[int])`, i.e. `typing._GenericAlias` is disallowed.
 PyTree = _MetaPyTree("PyTree", (), {})
-if getattr(typing, "GENERATING_DOCUMENTATION", False):
-    PyTree.__module__ = "builtins"
-else:
+if getattr(typing, "GENERATING_DOCUMENTATION", "") in {"", "jaxtyping"}:
     PyTree.__module__ = "jaxtyping"
-PyTree.__doc__ = """Represents a PyTree.
+else:
+    PyTree.__module__ = "builtins"
+PyTree.__doc__ = """Represents a JAX PyTree.
 
 Annotations of the following sorts are supported:
 ```python
@@ -284,7 +312,7 @@ a. A plain `PyTree` can be used an annotation, in which case `PyTree` is simply 
     ([By definition all types are PyTrees.](https://jax.readthedocs.io/en/latest/pytrees.html))
 
 b. `PyTree[LeafType]` denotes a PyTree all of whose leaves match `LeafType`. For
-    example, `PyTree[int]` or `PyTree[Union[str, Float32[Array, "b c"]]]`.
+    example, `PyTree[int]` or `PyTree[str | Float32[jax.Array, "b c"]]`.
 
 c. A structure name can also be passed. In this case
     `jax.tree_util.tree_structure(...)` will be called, and bound to the structure name.
