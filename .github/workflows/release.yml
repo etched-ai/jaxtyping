@@ -27,6 +27,20 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Only ever run in the upstream repository. This job publishes to PyPI under
+    # the `jaxtyping` name and creates a GitHub release using the upstream
+    # maintainer's identity, triggered by any push to `main`. In a fork that is
+    # wrong twice over: a routine merge of fork work into the fork's own `main`
+    # would attempt a release of an unofficial build under the upstream package
+    # name, and it would do so with whatever `pypi_token` the fork's org happens
+    # to expose. Gating on the repository owner makes the fork's copy a no-op
+    # instead of relying on the secret being absent.
+    if: github.repository == 'patrick-kidger/jaxtyping'
+    # Least privilege: action_update_python_project pushes a version bump commit
+    # and creates a release, so it needs contents: write -- but nothing else.
+    # Without this block GITHUB_TOKEN carries the repository-default scopes.
+    permissions:
+      contents: write
     steps:
       - name: Release
         uses: patrick-kidger/action_update_python_project@v8

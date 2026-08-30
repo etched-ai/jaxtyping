@@ -46,7 +46,15 @@ def pytest_load_initial_conftests(early_config, parser, args):
     maxsplit = -1
     # We avoid splitting on commas inside of the typechecker constructor
     # (e.g. `beartype.beartype(option_a=..., option_b=...)`)
-    if index := value.find("(") != -1:
+    #
+    # The walrus must be parenthesised. Written as
+    # `if index := value.find("(") != -1:` the comparison binds tighter than the
+    # assignment, so `index` was assigned the *boolean* result of
+    # `value.find("(") != -1` rather than the offset. When a constructor was
+    # present that made `index` True, and `value[:True]` is `value[:1]` -- one
+    # character -- so maxsplit collapsed to 1 and every package after the first
+    # was folded into the type-checker string.
+    if (index := value.find("(")) != -1:
         maxsplit = value[:index].count(",") + 1
 
     packages = [pkg.strip() for pkg in value.split(",", maxsplit=maxsplit)]

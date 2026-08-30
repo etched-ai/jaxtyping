@@ -428,9 +428,22 @@ def jaxtyped(fn=_sentinel, *, typechecker=_sentinel):
                     param_fn(*args, **kwargs)
                 except AnnotationError:
                     raise
-                except Exception:
+                except Exception as e:
+                    # This whole branch had been reduced to a bare
+                    # `except TypeCheckError as e: raise` inside the inner try,
+                    # with nothing after it. Because `_get_problem_arg` raises
+                    # `TypeCheckError` only after it has localised the failure --
+                    # and raises other exception types, or returns via the
+                    # `for/else`, in the cases it cannot -- control could fall
+                    # straight out of the handler. Execution then continued to
+                    # `out = fn(*args, **kwargs)` below, so a parameter that
+                    # failed its shape/dtype check was silently accepted and the
+                    # function ran anyway. That defeats the entire purpose of the
+                    # decorator: every caller relying on `jaxtyped` for input
+                    # validation was unprotected for those cases. The handler now
+                    # always terminates in a `raise`.
                     try:
-                        argmsg = _get_problem_arg(
+                        _get_problem_arg(
                             param_signature,
                             args,
                             kwargs,
@@ -438,9 +451,27 @@ def jaxtyped(fn=_sentinel, *, typechecker=_sentinel):
                             module,
                             typechecker,
                         )
-                    except TypeCheckError as e:
-                        raise
-                   
+                    except TypeCheckError as problem:
+                        argmsg = problem.args[0] if problem.args else ""
+                    except Exception:
+                        # Localisation is best-effort diagnostics only; never let
+                        # it mask the original type-check error.
+                        argmsg = ""
+                    else:
+                        # `_get_problem_arg` is annotated `NoReturn`, so this is
+                        # unreachable; handled defensively rather than falling
+                        # through without a message.
+                        argmsg = ""
+                    param_values = _pformat(bound.arguments, short_self=True)
+                    msg = (
+                        f"Type-check error whilst checking the parameters of "
+                        f"{qualname}.{argmsg}\n"
+                        f"{_spacer}"
+                        f"Called with parameters: {param_values}\n"
+                        f"Parameter annotations: {param_signature}.\n"
+                        f"{shape_str(memos)}\n"
+                    )
+                    raise TypeCheckError(msg) from e
 
                 # Actually call the function.
                 out = fn(*args, **kwargs)
@@ -466,7 +497,23 @@ def jaxtyped(fn=_sentinel, *, typechecker=_sentinel):
                     except AnnotationError:
                         raise
                     except Exception as e:
-                        raise
+                        # A bare `raise` here did preserve the failure, but it
+                        # surfaced the raw type-checker message with none of the
+                        # jaxtyping context -- no returned value, no annotation,
+                        # no resolved shape memos -- which for a shape mismatch
+                        # is the only part that identifies which axis disagreed.
+                        # Mirror the parameter branch above.
+                        out_values = _pformat(out, short_self=False)
+                        msg = (
+                            f"Type-check error whilst checking the return value "
+                            f"of {qualname}.\n"
+                            f"{_spacer}"
+                            f"Actual value: {out_values}\n"
+                            f"Expected type: "
+                            f"{_remove_typing(full_signature.return_annotation)}.\n"
+                            f"{shape_str(memos)}\n"
+                        )
+                        raise TypeCheckError(msg) from e
                 return out
 
             wrapped_fn_holder = []  # Avoids introducing a reference cycle.
