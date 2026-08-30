@@ -273,4 +273,14 @@ if importlib.util.find_spec("typeguard") is not None:
         typeguard.check_type = check_type
 
 
-__version__ = importlib.metadata.version("jaxtyping")
+try:
+    __version__ = importlib.metadata.version("jaxtyping")
+except importlib.metadata.PackageNotFoundError:
+    # `importlib.metadata.version` reads installed distribution metadata, which
+    # does not exist when jaxtyping is imported straight out of a source
+    # checkout (a repository clone on sys.path, a vendored copy, or a frozen
+    # bundle that drops .dist-info). This module-level call therefore raised
+    # PackageNotFoundError during `import jaxtyping` and took the entire package
+    # down over a cosmetic attribute. Fall back to a sentinel instead.
+    __version__ = "0.0.0+unknown"
+
